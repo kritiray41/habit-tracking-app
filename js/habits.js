@@ -1,10 +1,7 @@
 import { db } from "./firebase.js";
 import {
   collection,
-  addDoc,
   doc,
-  getDoc,
-  getDocs,       // ✅ ADD THIS
   onSnapshot,
   runTransaction,
   serverTimestamp,
@@ -12,15 +9,14 @@ import {
   orderBy
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
-
 /* HELPERS */
 
 export function getToday() {
-  return new Date().toLocaleDateString("en-CA");
+  return new Date().toISOString().split("T")[0];
 }
 
 export function getYesterday() {
-  return new Date(Date.now() - 86400000).toLocaleDateString("en-CA");
+  return new Date(Date.now() - 86400000).toISOString().split("T")[0];
 }
 
 export function getBadge(streak) {
@@ -31,46 +27,52 @@ export function getBadge(streak) {
   return "None";
 }
 
-/* ADD HABIT */
+/* ADD HABIT (ATOMIC + SCALABLE) */
 export async function addHabit(uid, name) {
   if (!uid || !name) throw new Error("Invalid input");
 
   const cleanName = name.trim().toLowerCase();
-  const habitsRef = collection(db, "users", uid, "habits");
+  if (cleanName.length > 50) throw new Error("Habit name too long");
 
-  // First, check if habit already exists (outside transaction)
-  const snap = await getDocs(habitsRef);
-  const exists = snap.docs.some(d => d.data().name.toLowerCase() === cleanName);
-  if (exists) throw new Error("Habit already exists");
+  const ref = doc(db, "users", uid, "habits", cleanName);
 
-  // Add new habit
-  await addDoc(habitsRef, {
-    name: name.trim(),
-    streak: 0,
-    badge: "None",
-    lastCompleted: null,
-    createdAt: serverTimestamp()
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists()) throw new Error("Habit already exists");
+
+    tx.set(ref, {
+      name: name.trim(),
+      streak: 0,
+      badge: "None",
+      lastCompleted: null,
+      createdAt: serverTimestamp()
+    });
   });
 }
-
 
 /* LISTEN HABITS */
 export function listenToHabits(uid, callback, onError) {
   if (!uid) throw new Error("UID required");
-  if (typeof callback !== "function") throw new Error("Callback must be a function");
 
-  const q = query(collection(db, "users", uid, "habits"), orderBy("createdAt"));
+  const q = query(
+    collection(db, "users", uid, "habits"),
+    orderBy("createdAt", "asc")
+  );
 
-  return onSnapshot(q, snapshot => {
-    const habits = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    }));
-    callback(habits);
-  }, error => {
-    console.error("Habit listener error:", error);
-    if (onError) onError(error);
-  });
+  return onSnapshot(
+    q,
+    snapshot => {
+      const habits = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+      callback(habits || []);
+    },
+    error => {
+      console.error("Habit listener error:", error);
+      if (onError) onError(error);
+    }
+  );
 }
 
 /* MARK DONE */
@@ -79,25 +81,40 @@ export async function markHabitDone(uid, habitId) {
 
   const ref = doc(db, "users", uid, "habits", habitId);
 
-  return await runTransaction(db, async transaction => {
-    const snap = await transaction.get(ref);
-    if (!snap.exists()) return null;
+  try {
+    return await runTransaction(db, async transaction => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) return null;
 
-    const data = snap.data();
-    const today = getToday();
-    const yesterday = getYesterday();
+      const data = {
+        streak: 0,
+        badge: "None",
+        lastCompleted: null,
+        ...snap.data()
+      };
 
-    if (data.lastCompleted === today) throw new Error("Already completed today");
+      const today = getToday();
+      const yesterday = getYesterday();
 
-    const streak = data.lastCompleted === yesterday ? data.streak + 1 : 1;
-    const badge = getBadge(streak);
+      if (data.lastCompleted === today) {
+        throw new Error("Already completed today");
+      }
 
-    transaction.update(ref, {
-      streak,
-      badge,
-      lastCompleted: today
+      const streak =
+        data.lastCompleted === yesterday ? data.streak + 1 : 1;
+
+      const badge = getBadge(streak);
+
+      transaction.update(ref, {
+        streak,
+        badge,
+        lastCompleted: today
+      });
+
+      return badge !== data.badge ? badge : null;
     });
-
-    return badge !== data.badge ? badge : null;
-  });
+  } catch (e) {
+    console.error("Transaction failed:", e);
+    throw e;
+  }
 }
