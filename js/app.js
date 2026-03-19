@@ -9,12 +9,17 @@ const habitInput = document.getElementById("habitInput");
 const addHabitBtn = document.getElementById("addHabitBtn");
 const habitList = document.getElementById("habitList");
 
+/* DOM Safety Check */
+if (!loginBtn || !logoutBtn || !habitSection || !habitInput || !addHabitBtn || !habitList) {
+  throw new Error("Missing required DOM elements");
+}
+
 let unsubscribeHabits = null;
 let currentUserId = null;
 
 /* AUTH */
-loginBtn.onclick = () => login();
-logoutBtn.onclick = () => logout();
+loginBtn.addEventListener("click", login);
+logoutBtn.addEventListener("click", logout);
 
 observeAuth(user => {
   if (user) {
@@ -29,14 +34,24 @@ observeAuth(user => {
     logoutBtn.hidden = true;
     habitSection.hidden = true;
     habitList.innerHTML = "";
-    if (unsubscribeHabits) unsubscribeHabits();
+
+    if (unsubscribeHabits) {
+      unsubscribeHabits();
+      unsubscribeHabits = null;
+    }
   }
 });
 
 /* HABITS */
-addHabitBtn.onclick = async () => {
-  const name = habitInput.value;
+addHabitBtn.addEventListener("click", async () => {
+  const name = habitInput.value.trim();
+
   if (!name) return;
+
+  if (!currentUserId) {
+    alert("User not authenticated");
+    return;
+  }
 
   try {
     await addHabit(currentUserId, name);
@@ -44,10 +59,15 @@ addHabitBtn.onclick = async () => {
   } catch (e) {
     alert(e.message);
   }
-};
+});
 
 function startHabitListener() {
-  if (unsubscribeHabits) unsubscribeHabits();
+  if (!currentUserId) return;
+
+  if (unsubscribeHabits) {
+    unsubscribeHabits();
+    unsubscribeHabits = null;
+  }
 
   unsubscribeHabits = listenToHabits(currentUserId, habits => {
     habitList.innerHTML = "";
@@ -55,21 +75,28 @@ function startHabitListener() {
     habits.forEach(habit => {
       const li = document.createElement("li");
 
-      li.innerHTML = `
-        <strong>${habit.name}</strong>
-        | 🔥 ${habit.streak}
-        | ${habit.badge}
-        <button>Done</button>
-      `;
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = habit.name;
 
-      li.querySelector("button").onclick = async () => {
+      const text = document.createTextNode(` | 🔥 ${habit.streak} | ${habit.badge} `);
+
+      const btn = document.createElement("button");
+      btn.textContent = "Done";
+
+      btn.addEventListener("click", async () => {
+        if (!currentUserId) return;
+
         try {
           const badge = await markHabitDone(currentUserId, habit.id);
           if (badge) alert(`New badge earned: ${badge}`);
         } catch (e) {
           alert(e.message);
         }
-      };
+      });
+
+      li.appendChild(nameEl);
+      li.appendChild(text);
+      li.appendChild(btn);
 
       habitList.appendChild(li);
     });
